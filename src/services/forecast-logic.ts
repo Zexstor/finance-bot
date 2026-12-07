@@ -10,10 +10,11 @@ export function calculateMonthlyForecast(spentSoFar: number, daysElapsed: number
   return (spentSoFar / safeDays) * 30;
 }
 
-// Some categories spend roughly evenly across the month (groceries, cafes,
-// transport) -- a run-rate projection is a reasonable estimate for those.
+// Some categories spend roughly evenly across the month (groceries, cafes)
+// -- a run-rate projection is a reasonable estimate for those.
 // Others are closer to a fixed monthly line item (rent-like: gifts,
-// investments, subscriptions) where a run-rate would be misleading early in
+// investments, subscriptions and, at the user's request, transport)
+// where a run-rate would be misleading early in
 // the month -- for those the user wants to see the fixed planned budget they
 // already keep in the Google Sheets template instead. Decided explicitly
 // per category name (from the user's own instructions), not inferred.
@@ -21,7 +22,7 @@ export function calculateMonthlyForecast(spentSoFar: number, daysElapsed: number
 // while the Google Sheets template spells it "Красота и гигиена" -- a
 // case-sensitive match would silently misclassify it.
 const RUN_RATE_FORECAST_CATEGORIES = new Set(
-  ['Продукты и БХ', 'Кафе и рестораны', 'Красота и гигиена', 'Транспорт', 'Бытовая химия', 'Другое'].map((name) =>
+  ['Продукты и БХ', 'Кафе и рестораны', 'Красота и гигиена', 'Бытовая химия', 'Другое'].map((name) =>
     name.toLowerCase(),
   ),
 );

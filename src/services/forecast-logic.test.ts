@@ -24,13 +24,13 @@ test('calculateMonthlyForecast: full month elapsed (30 days) returns the actual 
 });
 
 test('usesRunRateForecast: everyday spending categories use a run-rate projection', () => {
-  for (const name of ['Продукты и БХ', 'Кафе и рестораны', 'Красота и гигиена', 'Транспорт', 'Бытовая химия', 'Другое']) {
+  for (const name of ['Продукты и БХ', 'Кафе и рестораны', 'Красота и гигиена', 'Бытовая химия', 'Другое']) {
     assert.equal(usesRunRateForecast(name), true, name);
   }
 });
 
 test('usesRunRateForecast: fixed/recurring-style categories do not use a run-rate projection', () => {
-  for (const name of ['Для ребёнка', 'Аптека и здоровье', 'Связь и интернет', 'Для дома', 'Одежда', 'Подарки', 'Инвестиции']) {
+  for (const name of ['Для ребёнка', 'Аптека и здоровье', 'Связь и интернет', 'Для дома', 'Одежда', 'Подарки', 'Инвестиции', 'Транспорт']) {
     assert.equal(usesRunRateForecast(name), false, name);
   }
 });
