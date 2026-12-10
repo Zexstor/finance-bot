@@ -6,6 +6,7 @@ import {
   buildTemplateRowValues,
   locateRemovedRow,
   findAppendRow,
+  plannedRaises,
   EXPENSE_COLUMNS,
   INCOME_COLUMNS,
 } from './sheet-row.js';
@@ -95,4 +96,34 @@ test('findAppendRow: a batch never lands on top of used rows', () => {
 test('findAppendRow: returns null when the batch does not fit', () => {
   assert.equal(findAppendRow((r) => r === 997, 4, 999, 2), null);
   assert.equal(findAppendRow((r) => r === 997, 4, 999, 1), 998);
+});
+
+test('plannedRaises: raises only plans that spending already exceeds', () => {
+  const rows = [
+    { row: 31, planned: 50, plannedIsFormula: false, actual: 106.5 }, // over plan
+    { row: 32, planned: 580, plannedIsFormula: false, actual: 482 }, // under plan
+    { row: 35, planned: 0, plannedIsFormula: false, actual: 57.5 }, // no plan set
+    { row: 39, planned: 200, plannedIsFormula: false, actual: 200 }, // exactly on plan
+  ];
+  assert.deepEqual(plannedRaises(rows), [
+    { row: 31, value: 106.5 },
+    { row: 35, value: 57.5 },
+  ]);
+});
+
+test('plannedRaises: never touches formula plans, totals or non-numeric rows', () => {
+  const rows = [
+    { row: 25, planned: 2885.6, plannedIsFormula: true, actual: 3000 }, // "Итого" SUM
+    { row: 37, planned: 285.6, plannedIsFormula: true, actual: 300 }, // Инвестиции = 10% of income
+    { row: 24, planned: 'Предполагаемые', plannedIsFormula: false, actual: 'Фактические' },
+    { row: 41, planned: null, plannedIsFormula: false, actual: '' },
+  ];
+  assert.deepEqual(plannedRaises(rows), []);
+});
+
+test('plannedRaises: rounds float sums to cents and ignores sub-cent noise', () => {
+  assert.deepEqual(plannedRaises([{ row: 1, planned: 10, plannedIsFormula: false, actual: 10.004 }]), []);
+  assert.deepEqual(plannedRaises([{ row: 1, planned: 10, plannedIsFormula: false, actual: 24.169999999 }]), [
+    { row: 1, value: 24.17 },
+  ]);
 });

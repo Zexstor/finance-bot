@@ -8,6 +8,7 @@ import {
   toSheetsSerial,
   buildTemplateRowValues,
   findAppendRow,
+  plannedRaises,
   type TemplateRowInput,
   type TemplateColumns,
 } from './sheet-row.js';
@@ -169,6 +170,7 @@ export async function appendTransactionRows(rows: RowWithDate[]): Promise<void> 
       }
 
       await sheet.saveUpdatedCells();
+      await raisePlannedToActual(spreadsheetId);
     } catch (error) {
       // Don't log the raw error object: google-auth-library errors embed the
       // outgoing request, including the live Authorization bearer token.
@@ -265,6 +267,7 @@ export async function updateTransactionInSheet(match: SheetRowMatch, edits: Shee
     }
 
     await sheet.saveUpdatedCells();
+    await raisePlannedToActual(spreadsheetId);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     console.error('Failed to update row in Google Sheet:', message);
@@ -285,6 +288,7 @@ const SUMMARY_SCAN_START_ROW = 20;
 const SUMMARY_SCAN_END_ROW = 100;
 const SUMMARY_NAME_COL = 1;
 const SUMMARY_PLANNED_COL = 3;
+const SUMMARY_ACTUAL_COL = 4;
 
 export async function getPlannedCategoryBudgets(month: string = currentMonthKey()): Promise<Map<string, number>> {
   const budgets = new Map<string, number>();
@@ -324,6 +328,51 @@ export async function getPlannedCategoryBudgets(month: string = currentMonthKey(
   }
 
   return budgets;
+}
+
+// When a category's spending passes its planned budget, the plan in the
+// month's Summary tab is raised to the actual amount, so the planned total
+// shows what the month is really going to cost (the user's explicit choice
+// over keeping the original plan). Runs after every write that can increase
+// a category's total. Best-effort: a failure only logs.
+async function raisePlannedToActual(spreadsheetId: string): Promise<void> {
+  try {
+    const sheet = await getSheetByTitle(spreadsheetId, SUMMARY_SHEET_TITLE);
+    // A fresh load, so the "actual" formulas reflect the row just written.
+    await sheet.loadCells({
+      startRowIndex: SUMMARY_SCAN_START_ROW,
+      endRowIndex: SUMMARY_SCAN_END_ROW,
+      startColumnIndex: SUMMARY_NAME_COL,
+      endColumnIndex: SUMMARY_ACTUAL_COL + 1,
+    });
+
+    const rows = [];
+    for (let r = SUMMARY_SCAN_START_ROW; r < SUMMARY_SCAN_END_ROW; r++) {
+      const name = sheet.getCell(r, SUMMARY_NAME_COL).value;
+      if (typeof name !== 'string' || !name.trim()) {
+        continue;
+      }
+      const plannedCell = sheet.getCell(r, SUMMARY_PLANNED_COL);
+      rows.push({
+        row: r,
+        planned: plannedCell.value,
+        plannedIsFormula: Boolean(plannedCell.formula),
+        actual: sheet.getCell(r, SUMMARY_ACTUAL_COL).value,
+      });
+    }
+
+    const raises = plannedRaises(rows);
+    if (raises.length === 0) {
+      return;
+    }
+    for (const { row, value } of raises) {
+      sheet.getCell(row, SUMMARY_PLANNED_COL).value = value;
+    }
+    await sheet.saveUpdatedCells();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.error('Failed to raise planned budgets in Google Sheet:', message);
+  }
 }
 
 export async function deleteTransactionFromSheet(match: SheetRowMatch): Promise<void> {

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { calculateMonthlyForecast, usesRunRateForecast } from './forecast-logic.js';
+import { calculateMonthlyForecast, usesRunRateForecast, floorAtSpent } from './forecast-logic.js';
 
 test('calculateMonthlyForecast: projects a 30-day run rate from the daily average', () => {
   assert.equal(calculateMonthlyForecast(100, 10), 300);
@@ -42,4 +42,10 @@ test('usesRunRateForecast: an unknown/custom category name defaults to false (fa
 test('usesRunRateForecast: matches regardless of case (DB has "Гигиена" capitalized, the Sheet does not)', () => {
   assert.equal(usesRunRateForecast('Красота и Гигиена'), true);
   assert.equal(usesRunRateForecast('КРАСОТА И ГИГИЕНА'), true);
+});
+
+test('floorAtSpent: an overspent category forecasts what was actually spent', () => {
+  assert.equal(floorAtSpent(50, 106.5), 106.5);
+  assert.equal(floorAtSpent(580, 482), 580);
+  assert.equal(floorAtSpent(200, 200), 200);
 });

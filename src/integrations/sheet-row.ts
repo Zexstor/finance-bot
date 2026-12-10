@@ -111,3 +111,29 @@ export function findAppendRow(
   }
   return start + count <= maxRow ? start : null;
 }
+
+export interface SummaryBudgetRow {
+  row: number;
+  planned: unknown;
+  plannedIsFormula: boolean;
+  actual: unknown;
+}
+
+// Which "Предполагаемые" (planned) cells of the Сводка expense block to raise
+// to the "Фактические" (actual) value: only where spending already exceeds
+// the plan, so the planned total reflects what the month will really cost.
+// Never lowers a plan, and never touches a formula cell (the template's
+// "Инвестиции" plan is "10% of income", the total row is a SUM).
+export function plannedRaises(rows: SummaryBudgetRow[]): { row: number; value: number }[] {
+  const raises: { row: number; value: number }[] = [];
+  for (const { row, planned, plannedIsFormula, actual } of rows) {
+    if (plannedIsFormula || typeof planned !== 'number' || typeof actual !== 'number') {
+      continue;
+    }
+    const value = Math.round(actual * 100) / 100;
+    if (value - planned >= 0.005) {
+      raises.push({ row, value });
+    }
+  }
+  return raises;
+}

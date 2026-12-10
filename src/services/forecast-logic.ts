@@ -30,3 +30,9 @@ const RUN_RATE_FORECAST_CATEGORIES = new Set(
 export function usesRunRateForecast(categoryName: string): boolean {
   return RUN_RATE_FORECAST_CATEGORIES.has(categoryName.trim().toLowerCase());
 }
+
+// A month can't end up costing less than what's already been spent: once a
+// category is over its plan, the amount spent is the forecast.
+export function floorAtSpent(forecast: number, spentSoFar: number): number {
+  return Math.max(forecast, spentSoFar);
+}

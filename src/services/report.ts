@@ -1,5 +1,5 @@
 import { supabase } from '../db/client.js';
-import { calculateMonthlyForecast, usesRunRateForecast } from './forecast-logic.js';
+import { calculateMonthlyForecast, usesRunRateForecast, floorAtSpent } from './forecast-logic.js';
 import { getPlannedCategoryBudgets } from '../integrations/google-sheets.js';
 
 // supabase-js infers to-one embeds as arrays without generated DB types;
@@ -189,8 +189,8 @@ export async function getMonthlyReport(): Promise<MonthlyReport> {
   const plannedBudgets = await getPlannedCategoryBudgets();
   const categoryForecasts = expensesByCategory.map((c) => {
     const runRate = calculateMonthlyForecast(c.total, daysElapsed);
-    const forecast = usesRunRateForecast(c.name) ? runRate : plannedBudgets.get(c.name.trim().toLowerCase()) ?? runRate;
-    return { ...c, forecast };
+    const base = usesRunRateForecast(c.name) ? runRate : plannedBudgets.get(c.name.trim().toLowerCase()) ?? runRate;
+    return { ...c, forecast: floorAtSpent(base, c.total) };
   });
   const totalForecast = categoryForecasts.reduce((sum, c) => sum + c.forecast, 0);
 
