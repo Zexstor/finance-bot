@@ -1,6 +1,7 @@
 import { bot } from './bot/bot.js';
 import { startReceiptCleanupJob } from './jobs/expire-receipts.js';
 import { startWeeklyReportJob } from './jobs/weekly-report.js';
+import { scheduleBudgetRefresh } from './bot/budget-views.js';
 
 await bot.api.setMyCommands([
   { command: 'start', description: 'Запустить бота' },
@@ -14,4 +15,6 @@ await bot.api.setMyCommands([
 startReceiptCleanupJob();
 startWeeklyReportJob();
 bot.start();
+// Bring the pinned dashboards up to date right after a (re)start.
+scheduleBudgetRefresh();
 console.log('finance-bot: bot started');

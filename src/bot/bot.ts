@@ -46,7 +46,8 @@ import {
 import { monthKey, dateStringToInstant, APP_TIME_ZONE } from '../integrations/month-key.js';
 import { locateRemovedRow } from '../integrations/sheet-row.js';
 import { registerTransactionEditor } from './transaction-editor.js';
-import { formatMonthlyReport } from './report-view.js';
+import { formatMonthlyReport, formatCategoryStatusLines } from './report-view.js';
+import { initBudgetViews, scheduleBudgetRefresh } from './budget-views.js';
 import { autoInvestReminder, autoInvestDeleteReminder } from './edit-logic.js';
 import { calculateAutoInvestment, AUTO_INVEST_CATEGORY_NAME, AUTO_INVEST_NOTE } from '../services/auto-investment-logic.js';
 
@@ -85,6 +86,9 @@ function dateSuffix(occurredAt?: Date): string {
 }
 
 bot.use(accessControl);
+
+// Pinned dashboard + budget alerts (see budget-views.ts).
+initBudgetViews(bot.api, env.ALLOWED_USER_IDS);
 
 // /list editor (registered before the generic text and callback handlers so
 // its typed-reply step and its buttons are seen first).
@@ -458,7 +462,7 @@ async function handleTransactionText(ctx: Context, text: string, source: Transac
     // money the line right below it says was just moved to investments.
     const investSuffix =
       result.type === 'income' ? await autoInvestFromIncome(ctx, result.amount, categories, source, occurredAt) : '';
-    const balanceSuffix = await getBalanceSuffix();
+    const balanceSuffix = await getStatusSuffix(result.type === 'expense' ? [matchedCategory.name] : []);
     const confirmText = `${icon} ${label}: ${result.amount.toFixed(2)} € — ${matchedCategory.name} (${result.note || 'без заметки'})${dateSuffix(occurredAt)}${balanceSuffix}${investSuffix}`;
     await ctx.reply(confirmText);
     void notifyOtherUsers(ctx, `👤 ${ctx.from.first_name} записал:\n${confirmText}`);
@@ -744,7 +748,7 @@ bot.on('callback_query:data', async (ctx) => {
       })),
     );
 
-    const receiptBalanceSuffix = await getBalanceSuffix();
+    const receiptBalanceSuffix = await getStatusSuffix(pendingReceipt.items.map((item) => item.categoryName));
     await ctx.editMessageText(`✅ Чек сохранён.${receiptBalanceSuffix}`);
 
     const receiptItemLines = pendingReceipt.items.map(
@@ -893,7 +897,9 @@ bot.on('callback_query:data', async (ctx) => {
       ...investRows,
     ]);
 
-    const batchBalanceSuffix = await getBalanceSuffix();
+    const batchBalanceSuffix = await getStatusSuffix(
+      batch.items.filter((item) => item.type === 'expense').map((item) => item.categoryName),
+    );
     const investSuffix =
       totalInvested > 0 ? `\n💰 Автоматически отложено на инвестиции: ${totalInvested.toFixed(2)} €` : '';
     await ctx.editMessageText(`✅ Сохранено операций: ${batch.items.length}.${batchBalanceSuffix}${investSuffix}`);
@@ -976,7 +982,7 @@ bot.on('callback_query:data', async (ctx) => {
     }
   }
 
-  const clarifyBalanceSuffix = await getBalanceSuffix();
+  const clarifyBalanceSuffix = await getStatusSuffix(pendingEntry.type === 'expense' ? [categoryName] : []);
   await ctx.answerCallbackQuery();
   const icon = pendingEntry.type === 'income' ? '➕' : '➖';
   const label = pendingEntry.type === 'income' ? 'Доход' : 'Расход';
@@ -1019,6 +1025,21 @@ async function replyText(
   }
 }
 
+// Balance line plus, for the expense categories just touched, where each now
+// stands against its plan -- so every saved entry shows how it moved the
+// budget. Falls back to the balance line alone if the report can't be built.
+async function getStatusSuffix(categoryNames: (string | null)[]): Promise<string> {
+  try {
+    const report = await getMonthlyReport();
+    const statusLines = formatCategoryStatusLines(report.budgetRows, categoryNames);
+    const balanceLine = formatBalanceLine(report.income - report.totalExpenses);
+    return `\n\n${[...statusLines, balanceLine].join('\n')}`;
+  } catch (error) {
+    console.error('Failed to build status suffix:', error);
+    return getBalanceSuffix();
+  }
+}
+
 async function getBalanceSuffix(): Promise<string> {
   try {
     const balance = await getMonthlyBalance();
@@ -1036,6 +1057,11 @@ async function getBalanceSuffix(): Promise<string> {
 // save to the other allowed user(s), best-effort (a delivery failure here
 // must never roll back or block the save that already happened).
 async function notifyOtherUsers(ctx: Context, text: string): Promise<void> {
+  // Every successful change (save, edit, delete, undo) announces itself
+  // through here, which makes it the one place to refresh the pinned
+  // dashboard and check the budget alerts.
+  scheduleBudgetRefresh();
+
   if (!ctx.from) {
     return;
   }

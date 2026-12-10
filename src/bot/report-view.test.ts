@@ -7,6 +7,11 @@ import {
   progressBar,
   formatBudgetRow,
   formatMonthlyReport,
+  formatDashboard,
+  formatCategoryStatusLines,
+  alertLevel,
+  decideAlerts,
+  formatAlert,
   type BudgetRow,
 } from './report-view.js';
 
@@ -137,4 +142,101 @@ test('formatMonthlyReport: no goal and no spending', () => {
   });
   assert.ok(text.includes('цель не задана'));
   assert.ok(text.includes('Расходов за этот месяц пока нет.'));
+});
+
+test('formatDashboard: month at a glance with red and yellow categories', () => {
+  const text = formatDashboard({
+    monthLabel: 'декабрь 2026 г.',
+    dayOfMonth: 10,
+    daysInMonth: 31,
+    income: 550,
+    goal: 2856,
+    updatedAt: '10.12 14:32',
+    rows: [
+      row('Для дома', 201, 201),
+      row('Аптека', 107, 107),
+      row('Одежда', 58, 58),
+      row('Связь', 29, 29),
+      row('Лизе и Паше', 200, 200),
+      row('Транспорт', 482, 580),
+      row('Кафе', 122, 700),
+    ],
+  });
+  assert.deepEqual(text.split('\n'), [
+    '📊 декабрь 2026 г. · день 10 из 31',
+    '💸 Расходы: 1199 из 1875 € · 64%',
+    '▰▰▰▰▰▰▱▱▱▱',
+    '💰 Доход: 550 из 2856 € · 19%',
+    '🔴 Для дома · Аптека · Одежда · Связь · +1',
+    '🟡 Транспорт 83%',
+    'Осталось по плану: 676 €',
+    'Обновлено 10.12 14:32 · подробно: /report',
+  ]);
+});
+
+test('formatDashboard: all good and no income goal', () => {
+  const text = formatDashboard({
+    monthLabel: 'январь 2027 г.',
+    dayOfMonth: 2,
+    daysInMonth: 31,
+    income: 0,
+    goal: 0,
+    updatedAt: '02.01 09:00',
+    rows: [row('Кафе', 20, 700)],
+  });
+  assert.ok(text.includes('🟢 Все категории в пределах плана'));
+  assert.ok(text.includes('💰 Доход: 0 €'));
+});
+
+test('formatCategoryStatusLines: only the touched categories, case-insensitive, no duplicates', () => {
+  const rows = [row('Кафе и рестораны', 147, 700), row('Транспорт', 482, 580)];
+  assert.deepEqual(
+    formatCategoryStatusLines(rows, ['кафе и рестораны', 'Кафе и рестораны', null, 'Нет такой']),
+    ['🟢 Кафе и рестораны — 147 из 700 € · 21%'],
+  );
+  assert.deepEqual(formatCategoryStatusLines(rows, []), []);
+});
+
+test('alertLevel: 0 below 70%, 70 from 70%, 100 when the plan is used up or missing', () => {
+  assert.equal(alertLevel(row('a', 0, 100)), 0);
+  assert.equal(alertLevel(row('a', 69, 100)), 0);
+  assert.equal(alertLevel(row('a', 70, 100)), 70);
+  assert.equal(alertLevel(row('a', 100, 100)), 100);
+  assert.equal(alertLevel(row('a', 5, null)), 100);
+});
+
+test('decideAlerts: each level is announced once per category', () => {
+  const rows = [row('Транспорт', 482, 580), row('Для дома', 201, 201), row('Кафе', 122, 700)];
+  assert.deepEqual(
+    decideAlerts(rows, {}).map((a) => [a.name, a.level]),
+    [
+      ['Транспорт', 70],
+      ['Для дома', 100],
+    ],
+  );
+  // 70 already announced for transport, 100 for home: nothing new.
+  assert.deepEqual(decideAlerts(rows, { транспорт: 70, 'для дома': 100 }), []);
+  // Home had only its 70 announced: the 100 still fires.
+  assert.deepEqual(
+    decideAlerts(rows, { транспорт: 70, 'для дома': 70 }).map((a) => [a.name, a.level]),
+    [['Для дома', 100]],
+  );
+});
+
+test('formatAlert: 70% warning, plan used up, and plan raised from the original', () => {
+  const [transport] = decideAlerts([row('Транспорт', 482, 580)], {});
+  assert.equal(formatAlert(transport), '🟡 Транспорт: потрачено 83% плана (482 из 580 €)');
+
+  const [home] = decideAlerts([row('Для дома', 201, 201)], {});
+  assert.equal(formatAlert(home), '🔴 Для дома: план исчерпан (201 из 201 €)');
+  assert.equal(
+    formatAlert(home, { name: 'Для дома', from: 100, to: 201 }),
+    '🔴 Для дома: план исчерпан — потрачено 201 €, план был 100 €. План поднят до 201 €.',
+  );
+
+  const [clothes] = decideAlerts([row('Одежда', 58, 58)], {});
+  assert.equal(
+    formatAlert(clothes, { name: 'Одежда', from: 0, to: 58 }),
+    '🔴 Одежда: план исчерпан — потрачено 58 €, плана не было. План поднят до 58 €.',
+  );
 });

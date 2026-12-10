@@ -112,9 +112,7 @@ export interface MonthlyReportView {
 }
 
 export function formatMonthlyReport(view: MonthlyReportView): string {
-  const totalSpent = view.rows.reduce((sum, r) => sum + r.spent, 0);
-  // A category with no plan (or already over it) is planned at what it cost.
-  const totalPlan = view.rows.reduce((sum, r) => sum + Math.max(r.plan ?? 0, r.spent), 0);
+  const { totalSpent, totalPlan } = summarizeRows(view.rows);
 
   const lines = [`📊 ${view.monthLabel} · день ${view.dayOfMonth} из ${view.daysInMonth}`, ''];
 
@@ -155,4 +153,143 @@ export function formatMonthlyReport(view: MonthlyReportView): string {
   lines.push('', `Осталось по плану до конца месяца: ${euros(totalPlan - totalSpent)} €`);
   lines.push('🟢 до 70% · 🟡 70–99% · 🔴 план исчерпан · ⚪ трат нет');
   return lines.join('\n');
+}
+
+// --- always-on visibility: dashboard, per-entry status, threshold alerts ----
+
+export interface BudgetTotals {
+  totalSpent: number;
+  totalPlan: number;
+}
+
+// A category with no plan (or already over it) is planned at what it cost.
+export function summarizeRows(rows: BudgetRow[]): BudgetTotals {
+  return {
+    totalSpent: rows.reduce((sum, r) => sum + r.spent, 0),
+    totalPlan: rows.reduce((sum, r) => sum + Math.max(r.plan ?? 0, r.spent), 0),
+  };
+}
+
+const MAX_NAMES_PER_LINE = 4;
+
+function nameList(items: string[]): string {
+  const shown = items.slice(0, MAX_NAMES_PER_LINE).join(' · ');
+  const hidden = items.length - MAX_NAMES_PER_LINE;
+  return hidden > 0 ? `${shown} · +${hidden}` : shown;
+}
+
+export interface DashboardView extends MonthlyReportView {
+  updatedAt: string; // already formatted, e.g. "10.12 14:32"
+}
+
+// The pinned message at the top of each chat: the month at a glance, edited
+// in place after every change instead of being requested with /report.
+export function formatDashboard(view: DashboardView): string {
+  const { totalSpent, totalPlan } = summarizeRows(view.rows);
+  const lines = [`📊 ${view.monthLabel} · день ${view.dayOfMonth} из ${view.daysInMonth}`];
+
+  if (totalPlan > 0) {
+    lines.push(
+      `💸 Расходы: ${euros(totalSpent)} из ${euros(totalPlan)} € · ${Math.round((totalSpent / totalPlan) * 100)}%`,
+    );
+    lines.push(progressBar(totalSpent, totalPlan));
+  } else {
+    lines.push(`💸 Расходы: ${euros(totalSpent)} €`);
+  }
+
+  lines.push(
+    view.goal > 0
+      ? `💰 Доход: ${euros(view.income)} из ${euros(view.goal)} € · ${Math.round((view.income / view.goal) * 100)}%`
+      : `💰 Доход: ${euros(view.income)} €`,
+  );
+
+  const red = view.rows.filter((r) => statusIcon(r) === '🔴').map((r) => r.name);
+  const yellow = view.rows
+    .filter((r) => statusIcon(r) === '🟡')
+    .map((r) => `${r.name} ${Math.round(percentOf(r) ?? 0)}%`);
+  if (red.length > 0) {
+    lines.push(`🔴 ${nameList(red)}`);
+  }
+  if (yellow.length > 0) {
+    lines.push(`🟡 ${nameList(yellow)}`);
+  }
+  if (red.length === 0 && yellow.length === 0) {
+    lines.push('🟢 Все категории в пределах плана');
+  }
+
+  lines.push(`Осталось по плану: ${euros(totalPlan - totalSpent)} €`);
+  lines.push(`Обновлено ${view.updatedAt} · подробно: /report`);
+  return lines.join('\n');
+}
+
+const MAX_STATUS_LINES = 6;
+
+// Appended to the confirmation of a saved entry: where its category now
+// stands, so every purchase shows how it moved the budget.
+export function formatCategoryStatusLines(
+  rows: BudgetRow[],
+  categoryNames: (string | null)[],
+): string[] {
+  const wanted = new Set(categoryNames.filter((n): n is string => Boolean(n)).map(key));
+  return rows
+    .filter((r) => wanted.has(key(r.name)))
+    .slice(0, MAX_STATUS_LINES)
+    .map(formatBudgetRow);
+}
+
+export type AlertLevel = 0 | 70 | 100;
+
+export function alertLevel(row: BudgetRow): AlertLevel {
+  if (row.spent <= 0) {
+    return 0;
+  }
+  const percent = percentOf(row);
+  if (percent === null || percent >= 99.5) {
+    return 100;
+  }
+  return percent >= 70 ? 70 : 0;
+}
+
+export interface BudgetAlert {
+  name: string;
+  level: 70 | 100;
+  row: BudgetRow;
+}
+
+// A category alerts once per level per month: only when it reaches a level
+// higher than the one already announced (stored by lower-cased name).
+export function decideAlerts(rows: BudgetRow[], announced: Record<string, number>): BudgetAlert[] {
+  const alerts: BudgetAlert[] = [];
+  for (const row of rows) {
+    const level = alertLevel(row);
+    if (level !== 0 && level > (announced[key(row.name)] ?? 0)) {
+      alerts.push({ name: row.name, level, row });
+    }
+  }
+  return alerts;
+}
+
+export function alertKey(name: string): string {
+  return key(name);
+}
+
+export interface PlanRaise {
+  name: string;
+  from: number;
+  to: number;
+}
+
+// `raise` is the plan change the Sheet sync just made for this category (the
+// plan is raised to actual spending once exceeded), so the alert can still
+// say what the original plan was.
+export function formatAlert(alert: BudgetAlert, raise?: PlanRaise): string {
+  const { row } = alert;
+  if (alert.level === 70) {
+    return `🟡 ${row.name}: потрачено ${Math.round(percentOf(row) ?? 0)}% плана (${euros(row.spent)} из ${euros(row.plan ?? 0)} €)`;
+  }
+  if (raise && raise.to - raise.from >= 0.005) {
+    const was = raise.from > 0 ? `план был ${euros(raise.from)} €` : 'плана не было';
+    return `🔴 ${row.name}: план исчерпан — потрачено ${euros(row.spent)} €, ${was}. План поднят до ${euros(raise.to)} €.`;
+  }
+  return `🔴 ${row.name}: план исчерпан (${euros(row.spent)} из ${euros(row.plan ?? row.spent)} €)`;
 }

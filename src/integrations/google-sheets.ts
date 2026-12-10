@@ -131,7 +131,11 @@ export async function appendTransactionRow(row: RowWithDate): Promise<void> {
 // line items awaited sequentially (needed to avoid the "multiple items race
 // to the same empty row" bug) was slow enough to blow past Telegram's
 // callback-query validity window, so the save stays batched.
-export async function appendTransactionRows(rows: RowWithDate[]): Promise<void> {
+export function appendTransactionRows(rows: RowWithDate[]): Promise<void> {
+  return track(appendTransactionRowsUntracked(rows));
+}
+
+async function appendTransactionRowsUntracked(rows: RowWithDate[]): Promise<void> {
   if (!isConfigured() || rows.length === 0) {
     return;
   }
@@ -235,7 +239,11 @@ export interface SheetRowEdits {
   categoryName?: string;
 }
 
-export async function updateTransactionInSheet(match: SheetRowMatch, edits: SheetRowEdits): Promise<void> {
+export function updateTransactionInSheet(match: SheetRowMatch, edits: SheetRowEdits): Promise<void> {
+  return track(updateTransactionInSheetUntracked(match, edits));
+}
+
+async function updateTransactionInSheetUntracked(match: SheetRowMatch, edits: SheetRowEdits): Promise<void> {
   if (!isConfigured()) {
     return;
   }
@@ -330,6 +338,37 @@ export async function getPlannedCategoryBudgets(month: string = currentMonthKey(
   return budgets;
 }
 
+export interface PlanRaiseRecord {
+  name: string;
+  from: number;
+  to: number;
+}
+
+// Plan raises made since the last take, so the budget alerts can still tell
+// the user what the plan was before it was raised to actual spending.
+const recentPlanRaises: PlanRaiseRecord[] = [];
+
+export function takePlanRaises(): PlanRaiseRecord[] {
+  return recentPlanRaises.splice(0, recentPlanRaises.length);
+}
+
+// Several callers fire Sheet writes without awaiting them (the reply to the
+// user shouldn't wait for Google). Anything that needs the Sheet to be up to
+// date first -- the pinned dashboard, the alerts -- awaits this instead.
+const pendingWrites = new Set<Promise<unknown>>();
+
+function track<T>(write: Promise<T>): Promise<T> {
+  pendingWrites.add(write);
+  void write.finally(() => pendingWrites.delete(write)).catch(() => undefined);
+  return write;
+}
+
+export async function sheetWritesSettled(): Promise<void> {
+  while (pendingWrites.size > 0) {
+    await Promise.allSettled([...pendingWrites]);
+  }
+}
+
 // When a category's spending passes its planned budget, the plan in the
 // month's Summary tab is raised to the actual amount, so the planned total
 // shows what the month is really going to cost (the user's explicit choice
@@ -347,6 +386,7 @@ async function raisePlannedToActual(spreadsheetId: string): Promise<void> {
     });
 
     const rows = [];
+    const names = new Map<number, string>();
     for (let r = SUMMARY_SCAN_START_ROW; r < SUMMARY_SCAN_END_ROW; r++) {
       const name = sheet.getCell(r, SUMMARY_NAME_COL).value;
       if (typeof name !== 'string' || !name.trim()) {
@@ -359,23 +399,32 @@ async function raisePlannedToActual(spreadsheetId: string): Promise<void> {
         plannedIsFormula: Boolean(plannedCell.formula),
         actual: sheet.getCell(r, SUMMARY_ACTUAL_COL).value,
       });
+      names.set(r, name.trim());
     }
 
     const raises = plannedRaises(rows);
     if (raises.length === 0) {
       return;
     }
+    const applied: PlanRaiseRecord[] = [];
     for (const { row, value } of raises) {
-      sheet.getCell(row, SUMMARY_PLANNED_COL).value = value;
+      const cell = sheet.getCell(row, SUMMARY_PLANNED_COL);
+      applied.push({ name: names.get(row) ?? '', from: Number(cell.value) || 0, to: value });
+      cell.value = value;
     }
     await sheet.saveUpdatedCells();
+    recentPlanRaises.push(...applied);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     console.error('Failed to raise planned budgets in Google Sheet:', message);
   }
 }
 
-export async function deleteTransactionFromSheet(match: SheetRowMatch): Promise<void> {
+export function deleteTransactionFromSheet(match: SheetRowMatch): Promise<void> {
+  return track(deleteTransactionFromSheetUntracked(match));
+}
+
+async function deleteTransactionFromSheetUntracked(match: SheetRowMatch): Promise<void> {
   if (!isConfigured()) {
     return;
   }
