@@ -33,7 +33,7 @@ import {
   type MonthlyReport,
 } from '../services/report.js';
 import { isSumMismatched } from '../ai/receipt-logic.js';
-import { truncateForTelegram, formatBalanceLine, formatQueryAnswer, formatForecastLines } from './format.js';
+import { truncateForTelegram, formatBalanceLine, formatQueryAnswer } from './format.js';
 import {
   appendTransactionRow,
   appendTransactionRows,
@@ -46,6 +46,7 @@ import {
 import { monthKey, dateStringToInstant, APP_TIME_ZONE } from '../integrations/month-key.js';
 import { locateRemovedRow } from '../integrations/sheet-row.js';
 import { registerTransactionEditor } from './transaction-editor.js';
+import { formatMonthlyReport } from './report-view.js';
 import { autoInvestReminder, autoInvestDeleteReminder } from './edit-logic.js';
 import { calculateAutoInvestment, AUTO_INVEST_CATEGORY_NAME, AUTO_INVEST_NOTE } from '../services/auto-investment-logic.js';
 
@@ -104,40 +105,17 @@ bot.command('report', async (ctx) => {
     return;
   }
 
-  const lines = [`📊 Отчёт за ${report.monthLabel}`, ''];
-
-  if (report.goal > 0) {
-    const percent = Math.round((report.income / report.goal) * 100);
-    lines.push(`Доход: ${report.income.toFixed(2)} € из цели ${report.goal.toFixed(2)} € (${percent}%)`);
-
-    const remaining = report.goal - report.income;
-    if (remaining > 0) {
-      lines.push(`До цели не хватает: ${remaining.toFixed(2)} €`);
-    } else {
-      lines.push(`Цель перевыполнена на: ${Math.abs(remaining).toFixed(2)} €`);
-    }
-  } else {
-    lines.push(`Доход: ${report.income.toFixed(2)} € (цель не задана — /setgoal сумма)`);
-  }
-
-  lines.push('', 'Расходы по категориям:');
-
-  if (report.expensesByCategory.length === 0) {
-    lines.push('пока нет расходов за этот месяц');
-  } else {
-    for (const category of report.expensesByCategory) {
-      lines.push(`➖ ${category.name}: ${category.total.toFixed(2)} €`);
-    }
-    lines.push(`Итого расходов: ${report.totalExpenses.toFixed(2)} €`);
-  }
-
-  const balance = report.income - report.totalExpenses;
-  const balanceLabel = balance >= 0 ? 'Остаток' : 'Перерасход';
-  lines.push('', `${balanceLabel}: ${balance.toFixed(2)} €`);
-
-  lines.push(...formatForecastLines(report.categoryForecasts, report.totalForecast));
-
-  await replyText(ctx, lines.join('\n'));
+  await replyText(
+    ctx,
+    formatMonthlyReport({
+      monthLabel: report.monthLabel,
+      dayOfMonth: report.dayOfMonth,
+      daysInMonth: report.daysInMonth,
+      income: report.income,
+      goal: report.goal,
+      rows: report.budgetRows,
+    }),
+  );
 });
 
 bot.command('setgoal', async (ctx) => {

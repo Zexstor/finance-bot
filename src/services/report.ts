@@ -1,6 +1,8 @@
 import { supabase } from '../db/client.js';
 import { calculateMonthlyForecast, usesRunRateForecast, floorAtSpent } from './forecast-logic.js';
 import { getPlannedCategoryBudgets } from '../integrations/google-sheets.js';
+import { getCategories } from '../db/categories.js';
+import { buildBudgetRows, type BudgetRow } from '../bot/report-view.js';
 
 // supabase-js infers to-one embeds as arrays without generated DB types;
 // at runtime PostgREST actually returns a single object (or null) here.
@@ -25,6 +27,9 @@ export interface MonthlyReport {
   totalExpenses: number;
   categoryForecasts: CategoryForecast[];
   totalForecast: number;
+  budgetRows: BudgetRow[];
+  dayOfMonth: number;
+  daysInMonth: number;
 }
 
 function getMonthRange(date = new Date()) {
@@ -194,5 +199,29 @@ export async function getMonthlyReport(): Promise<MonthlyReport> {
   });
   const totalForecast = categoryForecasts.reduce((sum, c) => sum + c.forecast, 0);
 
-  return { monthLabel: label, income, goal, expensesByCategory, totalExpenses, categoryForecasts, totalForecast };
+  // The /report view: every category with spending or a plan. If the
+  // category list can't be loaded, fall back to the categories with spending.
+  const expenseCategoryNames = await getCategories()
+    .then((all) => all.filter((c) => c.type === 'expense').map((c) => c.name))
+    .catch(() => [] as string[]);
+  const budgetRows = buildBudgetRows({
+    expenseCategoryNames,
+    spentByCategory: expensesByCategory,
+    plannedBudgets,
+    runRateFor: (name, spent) => (usesRunRateForecast(name) ? calculateMonthlyForecast(spent, daysElapsed) : null),
+  });
+  const daysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+
+  return {
+    monthLabel: label,
+    income,
+    goal,
+    expensesByCategory,
+    totalExpenses,
+    categoryForecasts,
+    totalForecast,
+    budgetRows,
+    dayOfMonth: daysElapsed,
+    daysInMonth,
+  };
 }
