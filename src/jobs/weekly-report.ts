@@ -1,7 +1,8 @@
 import { bot } from '../bot/bot.js';
 import { env } from '../config/env.js';
 import { getWeeklyReport, getMonthlyReport } from '../services/report.js';
-import { truncateForTelegram, formatForecastLines } from '../bot/format.js';
+import { truncateForTelegram } from '../bot/format.js';
+import { formatWeeklyReport } from '../bot/report-view.js';
 import { msUntilNextSunday } from './weekly-report-schedule.js';
 
 // Process-local time. The Docker image sets TZ=Europe/Podgorica, so this is
@@ -17,32 +18,31 @@ async function sendWeeklyReport(): Promise<void> {
     return;
   }
 
-  const lines = ['🗓 Еженедельный отчёт', ''];
-  lines.push(`Доход за неделю: ${report.income.toFixed(2)} €`);
-  lines.push(`Расход за неделю: ${report.totalExpenses.toFixed(2)} €`);
-  const balanceLabel = report.balance >= 0 ? 'Остаток' : 'Перерасход';
-  lines.push(`${balanceLabel}: ${report.balance.toFixed(2)} €`);
-
-  if (report.expensesByCategory.length > 0) {
-    lines.push('', 'Расходы по категориям:');
-    for (const category of report.expensesByCategory) {
-      lines.push(`➖ ${category.name}: ${category.total.toFixed(2)} €`);
-    }
-  } else {
-    lines.push('', 'На этой неделе расходов не было.');
-  }
-
-  // Best-effort: the monthly run-rate forecast is a bonus in this weekly
-  // digest, not its purpose -- a failure here shouldn't block the weekly
-  // numbers the user actually waits for every Sunday.
+  // Best-effort: the month-so-far block is a bonus in this weekly digest,
+  // not its purpose -- a failure here shouldn't block the weekly numbers the
+  // user actually waits for every Sunday.
+  let month;
   try {
     const monthly = await getMonthlyReport();
-    lines.push(...formatForecastLines(monthly.categoryForecasts, monthly.totalForecast));
+    month = {
+      rows: monthly.budgetRows,
+      dayOfMonth: monthly.dayOfMonth,
+      daysInMonth: monthly.daysInMonth,
+    };
   } catch (error) {
-    console.error('Failed to build monthly forecast for weekly report:', error);
+    console.error('Failed to build the month block for the weekly report:', error);
   }
 
-  const text = truncateForTelegram(lines.join('\n'));
+  const text = truncateForTelegram(
+    formatWeeklyReport({
+      weekStart: report.weekStart,
+      weekEnd: report.weekEnd,
+      income: report.income,
+      totalExpenses: report.totalExpenses,
+      expensesByCategory: report.expensesByCategory,
+      month,
+    }),
+  );
 
   for (const userId of env.ALLOWED_USER_IDS) {
     try {

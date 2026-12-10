@@ -1,3 +1,5 @@
+import { APP_TIME_ZONE } from '../integrations/month-key.js';
+
 // Pure rendering of the monthly /report: one line per category with what was
 // spent out of its plan, a traffic-light status, and two progress bars on
 // top. Kept free of Telegram/DB calls so the layout is unit-tested directly.
@@ -111,9 +113,17 @@ export interface MonthlyReportView {
   rows: BudgetRow[];
 }
 
-export function formatMonthlyReport(view: MonthlyReportView): string {
-  const { totalSpent, totalPlan } = summarizeRows(view.rows);
+function balanceLine(income: number, spent: number): string {
+  const balance = income - spent;
+  return balance >= 0
+    ? `🟢 Остаток: ${euros(balance)} € (доход − расходы)`
+    : `🔴 Перерасход: ${euros(-balance)} € (расходы больше дохода)`;
+}
 
+// Header + income/expense lines with their bars + balance: the top block
+// shared by /report and the AI agent's "how is the month going" answer.
+function monthSummaryLines(view: MonthlyReportView): string[] {
+  const { totalSpent, totalPlan } = summarizeRows(view.rows);
   const lines = [`📊 ${view.monthLabel} · день ${view.dayOfMonth} из ${view.daysInMonth}`, ''];
 
   if (view.goal > 0) {
@@ -132,12 +142,13 @@ export function formatMonthlyReport(view: MonthlyReportView): string {
     lines.push(`💸 Расходы: ${euros(totalSpent)} €`);
   }
 
-  const balance = view.income - totalSpent;
-  lines.push(
-    balance >= 0
-      ? `🟢 Остаток: ${euros(balance)} € (доход − расходы)`
-      : `🔴 Перерасход: ${euros(-balance)} € (расходы больше дохода)`,
-  );
+  lines.push(balanceLine(view.income, totalSpent));
+  return lines;
+}
+
+export function formatMonthlyReport(view: MonthlyReportView): string {
+  const { totalSpent, totalPlan } = summarizeRows(view.rows);
+  const lines = monthSummaryLines(view);
 
   lines.push('');
   if (view.rows.length === 0) {
@@ -292,4 +303,136 @@ export function formatAlert(alert: BudgetAlert, raise?: PlanRaise): string {
     return `🔴 ${row.name}: план исчерпан — потрачено ${euros(row.spent)} €, ${was}. План поднят до ${euros(raise.to)} €.`;
   }
   return `🔴 ${row.name}: план исчерпан (${euros(row.spent)} из ${euros(row.plan ?? row.spent)} €)`;
+}
+
+// --- weekly digest and AI-agent answers, in the same visual language --------
+
+function dayAndMonth(date: Date, timeZone: string): { day: string; month: string } {
+  const parts = new Intl.DateTimeFormat('ru-RU', {
+    day: 'numeric',
+    month: 'long',
+    timeZone,
+  }).formatToParts(date);
+  return {
+    day: parts.find((p) => p.type === 'day')?.value ?? '',
+    month: parts.find((p) => p.type === 'month')?.value ?? '',
+  };
+}
+
+// "7–13 декабря", or "30 ноября – 6 декабря" across a month boundary.
+// `weekEnd` is exclusive (the next Monday 00:00), as the week range is stored.
+export function formatWeekLabel(
+  weekStart: string,
+  weekEnd: string,
+  timeZone: string = APP_TIME_ZONE,
+): string {
+  const first = dayAndMonth(new Date(weekStart), timeZone);
+  const last = dayAndMonth(new Date(new Date(weekEnd).getTime() - 1), timeZone);
+  return first.month === last.month
+    ? `${first.day}–${last.day} ${last.month}`
+    : `${first.day} ${first.month} – ${last.day} ${last.month}`;
+}
+
+export interface WeeklyReportView {
+  weekStart: string;
+  weekEnd: string;
+  income: number;
+  totalExpenses: number;
+  expensesByCategory: { name: string; total: number }[];
+  // The month so far; absent if it couldn't be built (the weekly numbers
+  // must still go out).
+  month?: { rows: BudgetRow[]; dayOfMonth: number; daysInMonth: number };
+}
+
+export function formatWeeklyReport(view: WeeklyReportView): string {
+  const lines = [`🗓 Итоги недели · ${formatWeekLabel(view.weekStart, view.weekEnd)}`, ''];
+  lines.push(`💰 Доход: ${euros(view.income)} €`);
+  lines.push(`💸 Расходы: ${euros(view.totalExpenses)} €`);
+  lines.push(balanceLine(view.income, view.totalExpenses));
+  lines.push('');
+
+  if (view.expensesByCategory.length === 0) {
+    lines.push('На этой неделе расходов не было.');
+  } else {
+    const monthRows = new Map((view.month?.rows ?? []).map((r) => [key(r.name), r]));
+    lines.push(view.month ? 'За неделю → за месяц из плана:' : 'Расходы за неделю:');
+    const sorted = [...view.expensesByCategory].sort((a, b) => b.total - a.total);
+    for (const category of sorted) {
+      const monthRow = monthRows.get(key(category.name));
+      if (!monthRow) {
+        lines.push(`➖ ${category.name} — ${euros(category.total)} €`);
+        continue;
+      }
+      const percent = percentOf(monthRow);
+      const monthPart =
+        percent === null
+          ? `${euros(monthRow.spent)} € · без плана`
+          : `${euros(monthRow.spent)} из ${euros(monthRow.plan ?? 0)} € · ${Math.round(percent)}%`;
+      lines.push(
+        `${statusIcon(monthRow)} ${category.name} — ${euros(category.total)} € → ${monthPart}`,
+      );
+    }
+  }
+
+  if (view.month) {
+    const { totalSpent, totalPlan } = summarizeRows(view.month.rows);
+    lines.push('', `📊 Месяц · день ${view.month.dayOfMonth} из ${view.month.daysInMonth}`);
+    if (totalPlan > 0) {
+      lines.push(
+        `💸 Расходы: ${euros(totalSpent)} из ${euros(totalPlan)} € · ${Math.round((totalSpent / totalPlan) * 100)}%`,
+      );
+      lines.push(progressBar(totalSpent, totalPlan));
+      lines.push(`Осталось по плану до конца месяца: ${euros(totalPlan - totalSpent)} €`);
+    } else {
+      lines.push(`💸 Расходы: ${euros(totalSpent)} €`);
+    }
+  }
+
+  return lines.join('\n');
+}
+
+// AI-agent answer to "how much did I spend [on X] this month".
+export function formatMonthAnswer(view: MonthlyReportView, categoryName: string | null): string {
+  if (categoryName) {
+    const match = view.rows.find((r) => key(r.name) === key(categoryName));
+    if (!match) {
+      return `⚪ ${categoryName} — в этом месяце трат нет`;
+    }
+    const lines = [formatBudgetRow(match)];
+    if (match.plan !== null && match.plan > match.spent) {
+      lines.push(`Осталось по плану: ${euros(match.plan - match.spent)} €`);
+    }
+    return lines.join('\n');
+  }
+
+  const { totalSpent, totalPlan } = summarizeRows(view.rows);
+  const lines = monthSummaryLines(view);
+  if (totalPlan > 0) {
+    lines.push('', `Осталось по плану до конца месяца: ${euros(totalPlan - totalSpent)} €`);
+  }
+  lines.push('Подробно по категориям: /report');
+  return lines.join('\n');
+}
+
+// AI-agent answer to "how much did I spend [on X] this week".
+export function formatWeekAnswer(
+  week: {
+    income: number;
+    totalExpenses: number;
+    expensesByCategory: { name: string; total: number }[];
+  },
+  categoryName: string | null,
+): string {
+  if (categoryName) {
+    const match = week.expensesByCategory.find((c) => key(c.name) === key(categoryName));
+    return match
+      ? `➖ ${match.name} за эту неделю: ${euros(match.total)} €`
+      : `⚪ ${categoryName} — на этой неделе трат нет`;
+  }
+  return [
+    '🗓 Эта неделя',
+    `💰 Доход: ${euros(week.income)} €`,
+    `💸 Расходы: ${euros(week.totalExpenses)} €`,
+    balanceLine(week.income, week.totalExpenses),
+  ].join('\n');
 }

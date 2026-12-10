@@ -79,6 +79,8 @@ function getWeekRange(date = new Date()) {
 }
 
 export interface WeeklyReport {
+  weekStart: string;
+  weekEnd: string; // exclusive: the next Monday 00:00
   income: number;
   totalExpenses: number;
   balance: number;
@@ -125,7 +127,7 @@ export async function getWeeklyReport(): Promise<WeeklyReport> {
 
   const totalExpenses = expensesByCategory.reduce((sum, c) => sum + c.total, 0);
 
-  return { income, totalExpenses, balance: income - totalExpenses, expensesByCategory };
+  return { weekStart: start, weekEnd: end, income, totalExpenses, balance: income - totalExpenses, expensesByCategory };
 }
 
 export async function getMonthlyBalance(): Promise<number> {

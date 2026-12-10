@@ -33,7 +33,7 @@ import {
   type MonthlyReport,
 } from '../services/report.js';
 import { isSumMismatched } from '../ai/receipt-logic.js';
-import { truncateForTelegram, formatBalanceLine, formatQueryAnswer } from './format.js';
+import { truncateForTelegram, formatBalanceLine } from './format.js';
 import {
   appendTransactionRow,
   appendTransactionRows,
@@ -46,7 +46,7 @@ import {
 import { monthKey, dateStringToInstant, APP_TIME_ZONE } from '../integrations/month-key.js';
 import { locateRemovedRow } from '../integrations/sheet-row.js';
 import { registerTransactionEditor } from './transaction-editor.js';
-import { formatMonthlyReport, formatCategoryStatusLines } from './report-view.js';
+import { formatMonthlyReport, formatCategoryStatusLines, formatMonthAnswer, formatWeekAnswer } from './report-view.js';
 import { initBudgetViews, scheduleBudgetRefresh } from './budget-views.js';
 import { autoInvestReminder, autoInvestDeleteReminder } from './edit-logic.js';
 import { calculateAutoInvestment, AUTO_INVEST_CATEGORY_NAME, AUTO_INVEST_NOTE } from '../services/auto-investment-logic.js';
@@ -541,14 +541,19 @@ async function handleAgentFallback(ctx: Context, text: string, categories: Categ
     try {
       const answer =
         period === 'week'
-          ? await getWeeklyReport().then((r) =>
-              formatQueryAnswer('эту неделю', r.income, r.totalExpenses, r.expensesByCategory, intent.queryCategory),
-            )
+          ? await getWeeklyReport().then((r) => formatWeekAnswer(r, intent.queryCategory))
           : await getMonthlyReport().then((r) =>
-              formatQueryAnswer('этот месяц', r.income, r.totalExpenses, r.expensesByCategory, intent.queryCategory, {
-                categoryForecasts: r.categoryForecasts,
-                totalForecast: r.totalForecast,
-              }),
+              formatMonthAnswer(
+                {
+                  monthLabel: r.monthLabel,
+                  dayOfMonth: r.dayOfMonth,
+                  daysInMonth: r.daysInMonth,
+                  income: r.income,
+                  goal: r.goal,
+                  rows: r.budgetRows,
+                },
+                intent.queryCategory,
+              ),
             );
       await replyText(ctx, answer);
     } catch (error) {

@@ -12,6 +12,10 @@ import {
   alertLevel,
   decideAlerts,
   formatAlert,
+  formatWeekLabel,
+  formatWeeklyReport,
+  formatMonthAnswer,
+  formatWeekAnswer,
   type BudgetRow,
 } from './report-view.js';
 
@@ -238,5 +242,119 @@ test('formatAlert: 70% warning, plan used up, and plan raised from the original'
   assert.equal(
     formatAlert(clothes, { name: 'Одежда', from: 0, to: 58 }),
     '🔴 Одежда: план исчерпан — потрачено 58 €, плана не было. План поднят до 58 €.',
+  );
+});
+
+test('formatWeekLabel: within one month and across a month boundary', () => {
+  // Mon 7 Dec 00:00 .. Mon 14 Dec 00:00 Podgorica time (UTC+1 in winter).
+  assert.equal(formatWeekLabel('2026-12-06T23:00:00Z', '2026-12-13T23:00:00Z'), '7–13 декабря');
+  assert.equal(
+    formatWeekLabel('2026-11-29T23:00:00Z', '2026-12-06T23:00:00Z'),
+    '30 ноября – 6 декабря',
+  );
+});
+
+test('formatWeeklyReport: weekly amounts next to the month-so-far status', () => {
+  const text = formatWeeklyReport({
+    weekStart: '2026-12-06T23:00:00Z',
+    weekEnd: '2026-12-13T23:00:00Z',
+    income: 550,
+    totalExpenses: 255,
+    expensesByCategory: [
+      { name: 'Кафе', total: 50 },
+      { name: 'Транспорт', total: 150 },
+      { name: 'Для дома', total: 55 },
+    ],
+    month: {
+      dayOfMonth: 13,
+      daysInMonth: 31,
+      rows: [row('Для дома', 201, 201), row('Транспорт', 482, 580), row('Кафе', 122, 700)],
+    },
+  });
+  assert.deepEqual(text.split('\n'), [
+    '🗓 Итоги недели · 7–13 декабря',
+    '',
+    '💰 Доход: 550 €',
+    '💸 Расходы: 255 €',
+    '🟢 Остаток: 295 € (доход − расходы)',
+    '',
+    'За неделю → за месяц из плана:',
+    '🟡 Транспорт — 150 € → 482 из 580 € · 83%',
+    '🔴 Для дома — 55 € → 201 из 201 € · 100%',
+    '🟢 Кафе — 50 € → 122 из 700 € · 17%',
+    '',
+    '📊 Месяц · день 13 из 31',
+    '💸 Расходы: 805 из 1481 € · 54%',
+    '▰▰▰▰▰▱▱▱▱▱',
+    'Осталось по плану до конца месяца: 676 €',
+  ]);
+});
+
+test('formatWeeklyReport: still goes out without the month block, and with no spending', () => {
+  const noMonth = formatWeeklyReport({
+    weekStart: '2026-12-06T23:00:00Z',
+    weekEnd: '2026-12-13T23:00:00Z',
+    income: 0,
+    totalExpenses: 20,
+    expensesByCategory: [{ name: 'Кафе', total: 20 }],
+  });
+  assert.ok(noMonth.includes('Расходы за неделю:\n➖ Кафе — 20 €'));
+  assert.ok(noMonth.includes('🔴 Перерасход: 20 €'));
+  assert.ok(!noMonth.includes('📊 Месяц'));
+
+  const quiet = formatWeeklyReport({
+    weekStart: '2026-12-06T23:00:00Z',
+    weekEnd: '2026-12-13T23:00:00Z',
+    income: 0,
+    totalExpenses: 0,
+    expensesByCategory: [],
+  });
+  assert.ok(quiet.includes('На этой неделе расходов не было.'));
+});
+
+const monthView = {
+  monthLabel: 'декабрь 2026 г.',
+  dayOfMonth: 10,
+  daysInMonth: 31,
+  income: 550,
+  goal: 3000,
+  rows: [
+    row('Транспорт', 482, 580),
+    row('Для дома', 201, 201),
+    row('Продукты и БХ', 305, 400, 915),
+  ],
+};
+
+test('formatMonthAnswer: one category shows its status and what is left', () => {
+  assert.equal(
+    formatMonthAnswer(monthView, 'транспорт'),
+    '🟡 Транспорт — 482 из 580 € · 83%\nОсталось по плану: 98 €',
+  );
+  assert.equal(formatMonthAnswer(monthView, 'Для дома'), '🔴 Для дома — 201 из 201 € · 100%');
+  assert.equal(formatMonthAnswer(monthView, 'Одежда'), '⚪ Одежда — в этом месяце трат нет');
+  assert.ok(formatMonthAnswer(monthView, 'Продукты и БХ').includes('темп ~915 €'));
+});
+
+test('formatMonthAnswer: no category gives the month summary with bars', () => {
+  const lines = formatMonthAnswer(monthView, null).split('\n');
+  assert.equal(lines[0], '📊 декабрь 2026 г. · день 10 из 31');
+  assert.ok(lines.includes('💰 Доход: 550 из 3000 € · 18%'));
+  assert.ok(lines.includes('💸 Расходы: 988 из 1181 € · 84%'));
+  assert.ok(lines.includes('🔴 Перерасход: 438 € (расходы больше дохода)'));
+  assert.ok(lines.includes('Осталось по плану до конца месяца: 193 €'));
+  assert.equal(lines.at(-1), 'Подробно по категориям: /report');
+});
+
+test('formatWeekAnswer: one category, a category with no spending, and the week summary', () => {
+  const week = {
+    income: 550,
+    totalExpenses: 200,
+    expensesByCategory: [{ name: 'Транспорт', total: 150 }],
+  };
+  assert.equal(formatWeekAnswer(week, 'транспорт'), '➖ Транспорт за эту неделю: 150 €');
+  assert.equal(formatWeekAnswer(week, 'Кафе'), '⚪ Кафе — на этой неделе трат нет');
+  assert.equal(
+    formatWeekAnswer(week, null),
+    '🗓 Эта неделя\n💰 Доход: 550 €\n💸 Расходы: 200 €\n🟢 Остаток: 350 € (доход − расходы)',
   );
 });
