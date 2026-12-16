@@ -30,23 +30,19 @@ import {
   type TransactionListItem,
   type TransactionUpdate,
 } from '../services/transactions.js';
-import {
-  getMonthlyReport,
-  getMonthlyBalance,
-  getWeeklyReport,
-  setMonthlyGoal,
-  type MonthlyReport,
-} from '../services/report.js';
+import { getMonthlyReport, getMonthlyBalance, getWeeklyReport, setMonthlyGoal } from '../services/report.js';
 import { isSumMismatched } from '../ai/receipt-logic.js';
+import { truncateForTelegram, formatBalanceLine } from './format.js';
 import {
-  truncateForTelegram,
-  formatBalanceLine,
-  formatQueryAnswer,
-  formatForecastLines,
-  formatIncomeGoalLines,
-  formatStartingBalanceLine,
-  formatEndingBalanceLine,
-} from './format.js';
+  formatMonthlyReport,
+  formatCategoryStatusLines,
+  formatMonthAnswer,
+  formatWeekAnswer,
+} from './report-view.js';
+import { initBudgetViews, scheduleBudgetRefresh } from './budget-views.js';
+import { registerTransactionEditor } from './transaction-editor.js';
+import { autoInvestReminder, autoInvestDeleteReminder } from './edit-logic.js';
+import { getMonthView } from '../services/month-view.js';
 import {
   appendTransactionRow,
   appendTransactionRows,
@@ -66,85 +62,28 @@ bot.catch((error) => {
 
 bot.use(accessControl);
 
+// Pinned dashboard + budget alerts (see budget-views.ts).
+initBudgetViews(bot.api, env.ALLOWED_USER_IDS);
+
+// /list editor (registered before the generic text and callback handlers so
+// its typed-reply step and its buttons are seen first).
+registerTransactionEditor(bot, { notifyOtherUsers });
+
 bot.command('start', async (ctx) => {
   await ctx.reply('Привет! Бот учёта финансов запущен.');
 });
 
-bot.command('list', async (ctx) => {
-  let transactions: TransactionListItem[];
-
-  try {
-    transactions = await listRecentTransactions(20);
-  } catch (error) {
-    console.error('Failed to list transactions:', error);
-    await ctx.reply('Не получилось получить список, попробуй ещё раз.');
-    return;
-  }
-
-  if (transactions.length === 0) {
-    await ctx.reply('Пока нет записей.');
-    return;
-  }
-
-  const lines = transactions.map(formatTransactionLine);
-  await replyText(ctx, ['Последние записи:', ...lines].join('\n'));
-});
-
 bot.command('report', async (ctx) => {
-  let report: MonthlyReport;
-  let balanceSummary;
-
-  const now = new Date();
+  let view;
   try {
-    [report, balanceSummary] = await Promise.all([getMonthlyReport(), getBalanceSummary(now.getFullYear(), now.getMonth() + 1)]);
+    view = await getMonthView();
   } catch (error) {
     console.error('Failed to build report:', error);
     await ctx.reply('Не получилось построить отчёт, попробуй ещё раз.');
     return;
   }
 
-  const lines = [
-    formatStartingBalanceLine(balanceSummary.startingBalance, env.CURRENCY_SYMBOL),
-    '',
-    `📊 Отчёт за ${report.monthLabel}`,
-    '',
-  ];
-
-  if (report.goal > 0) {
-    const percent = Math.round((report.income / report.goal) * 100);
-    lines.push(`Доход: ${report.income.toFixed(2)} ${env.CURRENCY_SYMBOL} из цели ${report.goal.toFixed(2)} ${env.CURRENCY_SYMBOL} (${percent}%)`);
-
-    const remaining = report.goal - report.income;
-    if (remaining > 0) {
-      lines.push(`До цели не хватает: ${remaining.toFixed(2)} ${env.CURRENCY_SYMBOL}`);
-    } else {
-      lines.push(`Цель перевыполнена на: ${Math.abs(remaining).toFixed(2)} ${env.CURRENCY_SYMBOL}`);
-    }
-  } else {
-    lines.push(`Доход: ${report.income.toFixed(2)} ${env.CURRENCY_SYMBOL} (цель не задана — /setgoal сумма)`);
-  }
-
-  lines.push('', 'Расходы по категориям:');
-
-  if (report.expensesByCategory.length === 0) {
-    lines.push('пока нет расходов за этот месяц');
-  } else {
-    for (const category of report.expensesByCategory) {
-      lines.push(`➖ ${category.name}: ${category.total.toFixed(2)} ${env.CURRENCY_SYMBOL}`);
-    }
-    lines.push(`Итого расходов: ${report.totalExpenses.toFixed(2)} ${env.CURRENCY_SYMBOL}`);
-  }
-
-  const balance = report.income - report.totalExpenses;
-  const balanceLabel = balance >= 0 ? 'Остаток' : 'Перерасход';
-  lines.push('', `${balanceLabel}: ${balance.toFixed(2)} ${env.CURRENCY_SYMBOL}`);
-
-  lines.push(...formatForecastLines(report.categoryForecasts, report.totalForecast, env.CURRENCY_SYMBOL));
-  lines.push(...formatIncomeGoalLines(report.incomeCategoryForecasts, env.CURRENCY_SYMBOL));
-
-  lines.push('', formatEndingBalanceLine(balanceSummary.endingBalance, env.CURRENCY_SYMBOL));
-
-  await replyText(ctx, lines.join('\n'));
+  await replyText(ctx, formatMonthlyReport(view));
 });
 
 bot.command('balance', async (ctx) => {
@@ -191,6 +130,7 @@ bot.command('setgoal', async (ctx) => {
 
   try {
     await setMonthlyGoal(amount);
+    scheduleBudgetRefresh();
   } catch (error) {
     console.error('Failed to set monthly goal:', error);
     await ctx.reply('Не получилось сохранить цель, попробуй ещё раз.');
@@ -262,6 +202,7 @@ bot.on('message:text', async (ctx) => {
 
     try {
       await updateCategoryGoal(pendingGoalCategoryId, parsed.goal);
+      scheduleBudgetRefresh();
     } catch (error) {
       console.error('Failed to update category goal:', error);
       await ctx.reply('Не получилось сохранить цель, попробуй ещё раз.');
@@ -287,6 +228,7 @@ bot.on('message:text', async (ctx) => {
     let summary;
     try {
       await setStartingBalance(pendingBalanceTarget.year, pendingBalanceTarget.month, parsed.amount, ctx.from.id);
+      scheduleBudgetRefresh();
       summary = await getBalanceSummary(pendingBalanceTarget.year, pendingBalanceTarget.month);
     } catch (error) {
       console.error('Failed to set starting balance:', error);
@@ -561,9 +503,11 @@ async function handleTransactionText(ctx: Context, text: string, source: Transac
 
     const icon = result.type === 'income' ? '➕' : '➖';
     const label = result.type === 'income' ? 'Доход' : 'Расход';
-    const balanceSuffix = await getBalanceSuffix();
+    // Auto-invest (if any) must be recorded before the balance is computed,
+    // otherwise the balance in this message doesn't reflect it yet.
     const investSuffix =
       result.type === 'income' ? await autoInvestFromIncome(ctx, result.amount, categories, source) : '';
+    const balanceSuffix = await getStatusSuffix(result.type === 'expense' ? [matchedCategory.name] : []);
     const confirmText = `${icon} ${label}: ${result.amount.toFixed(2)} ${env.CURRENCY_SYMBOL} — ${matchedCategory.name} (${result.note || 'без заметки'})${balanceSuffix}${investSuffix}`;
     await ctx.reply(confirmText);
     void notifyOtherUsers(ctx, `👤 ${ctx.from.first_name} записал:\n${confirmText}`);
@@ -641,28 +585,8 @@ async function handleAgentFallback(ctx: Context, text: string, categories: Categ
     try {
       const answer =
         period === 'week'
-          ? await getWeeklyReport().then((r) =>
-              formatQueryAnswer(
-                'эту неделю',
-                r.income,
-                r.totalExpenses,
-                r.expensesByCategory,
-                intent.queryCategory,
-                undefined,
-                env.CURRENCY_SYMBOL,
-              ),
-            )
-          : await getMonthlyReport().then((r) =>
-              formatQueryAnswer(
-                'этот месяц',
-                r.income,
-                r.totalExpenses,
-                r.expensesByCategory,
-                intent.queryCategory,
-                { categoryForecasts: r.categoryForecasts, totalForecast: r.totalForecast },
-                env.CURRENCY_SYMBOL,
-              ),
-            );
+          ? formatWeekAnswer(await getWeeklyReport(), intent.queryCategory)
+          : formatMonthAnswer(await getMonthView(), intent.queryCategory);
       await replyText(ctx, answer);
     } catch (error) {
       console.error('Failed to answer agent query:', error);
@@ -759,6 +683,7 @@ bot.on('callback_query:data', async (ctx) => {
     let result;
     try {
       result = await deleteCategory(id);
+      scheduleBudgetRefresh();
     } catch (error) {
       console.error('Failed to delete category:', error);
       await ctx.answerCallbackQuery({ text: 'Не получилось удалить.' });
@@ -805,6 +730,7 @@ bot.on('callback_query:data', async (ctx) => {
     let summary;
     try {
       await resetStartingBalance(year, month, ctx.from.id);
+      scheduleBudgetRefresh();
       summary = await getBalanceSummary(year, month);
     } catch (error) {
       console.error('Failed to reset starting balance:', error);
@@ -897,7 +823,7 @@ bot.on('callback_query:data', async (ctx) => {
       })),
     );
 
-    const receiptBalanceSuffix = await getBalanceSuffix();
+    const receiptBalanceSuffix = await getStatusSuffix(pendingReceipt.items.map((item) => item.categoryName));
     await ctx.editMessageText(`✅ Чек сохранён.${receiptBalanceSuffix}`);
 
     const receiptItemLines = pendingReceipt.items.map(
@@ -962,6 +888,18 @@ bot.on('callback_query:data', async (ctx) => {
     const agentConfirmText = `${label}:\n${action.summary}`;
     await ctx.editMessageText(agentConfirmText);
     void notifyOtherUsers(ctx, `👤 ${ctx.from.first_name}:\n${agentConfirmText}`);
+
+    // An income's auto-investment entry is never adjusted automatically (no
+    // stored link between the two), so say so.
+    const reminder =
+      action.kind === 'delete'
+        ? autoInvestDeleteReminder(action.original.type, action.original.amount)
+        : action.patch?.amount !== undefined
+          ? autoInvestReminder(action.original.type, action.original.amount, action.patch.amount)
+          : null;
+    if (reminder) {
+      await ctx.reply(reminder);
+    }
     return;
   }
 
@@ -1031,7 +969,9 @@ bot.on('callback_query:data', async (ctx) => {
       ...investRows,
     ]);
 
-    const batchBalanceSuffix = await getBalanceSuffix();
+    const batchBalanceSuffix = await getStatusSuffix(
+      batch.items.filter((item) => item.type === 'expense').map((item) => item.categoryName),
+    );
     const investSuffix =
       totalInvested > 0 ? `\n💰 Автоматически отложено на инвестиции: ${totalInvested.toFixed(2)} ${env.CURRENCY_SYMBOL}` : '';
     await ctx.editMessageText(`✅ Сохранено операций: ${batch.items.length}.${batchBalanceSuffix}${investSuffix}`);
@@ -1105,7 +1045,7 @@ bot.on('callback_query:data', async (ctx) => {
     }
   }
 
-  const clarifyBalanceSuffix = await getBalanceSuffix();
+  const clarifyBalanceSuffix = await getStatusSuffix(pendingEntry.type === 'expense' ? [categoryName] : []);
   await ctx.answerCallbackQuery();
   const icon = pendingEntry.type === 'income' ? '➕' : '➖';
   const label = pendingEntry.type === 'income' ? 'Доход' : 'Расход';
@@ -1150,6 +1090,20 @@ async function replyText(
   }
 }
 
+// Balance line plus, for the expense categories just touched, where each now
+// stands against its plan. Falls back to the balance line alone.
+async function getStatusSuffix(categoryNames: (string | null)[]): Promise<string> {
+  try {
+    const report = await getMonthlyReport();
+    const statusLines = formatCategoryStatusLines(report.budgetRows, categoryNames);
+    const balanceLine = formatBalanceLine(report.income - report.totalExpenses, env.CURRENCY_SYMBOL);
+    return `\n\n${[...statusLines, balanceLine].join('\n')}`;
+  } catch (error) {
+    console.error('Failed to build status suffix:', error);
+    return getBalanceSuffix();
+  }
+}
+
 async function getBalanceSuffix(): Promise<string> {
   try {
     const balance = await getMonthlyBalance();
@@ -1167,6 +1121,10 @@ async function getBalanceSuffix(): Promise<string> {
 // save to the other allowed user(s), best-effort (a delivery failure here
 // must never roll back or block the save that already happened).
 async function notifyOtherUsers(ctx: Context, text: string): Promise<void> {
+  // Every successful entry change announces itself through here, which makes
+  // it the one place to refresh the dashboard and check the alerts.
+  scheduleBudgetRefresh();
+
   if (!ctx.from) {
     return;
   }
@@ -1230,12 +1188,4 @@ async function autoInvestFromIncome(
   });
 
   return `\n💰 Автоматически отложено на инвестиции: ${investAmount.toFixed(2)} ${env.CURRENCY_SYMBOL}`;
-}
-
-function formatTransactionLine(t: TransactionListItem): string {
-  const date = new Date(t.created_at).toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit' });
-  const icon = t.type === 'income' ? '➕' : '➖';
-  const amount = t.amount.toFixed(2);
-  const label = t.categoryName ?? (t.description || '—');
-  return `${date} ${icon} ${amount} ${env.CURRENCY_SYMBOL} — ${label} (${t.authorName})`;
 }

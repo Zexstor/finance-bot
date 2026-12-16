@@ -1,6 +1,7 @@
 import { supabase } from '../db/client.js';
 import { calculateMonthlyForecast } from './forecast-logic.js';
 import { getCategories } from '../db/categories.js';
+import { buildBudgetRows, type BudgetRow, type IncomeGoalRow } from '../bot/report-view.js';
 
 // supabase-js infers to-one embeds as arrays without generated DB types;
 // at runtime PostgREST actually returns a single object (or null) here.
@@ -13,19 +14,13 @@ export interface CategoryTotal {
   total: number;
 }
 
-export interface CategoryForecast extends CategoryTotal {
-  forecast: number;
-}
-
 export interface MonthlyReport {
   monthLabel: string;
   income: number;
   goal: number;
-  expensesByCategory: CategoryTotal[];
   totalExpenses: number;
-  categoryForecasts: CategoryForecast[];
-  totalForecast: number;
-  incomeCategoryForecasts: CategoryForecast[];
+  budgetRows: BudgetRow[];
+  incomeGoals: IncomeGoalRow[];
 }
 
 function getMonthRange(date = new Date()) {
@@ -75,6 +70,8 @@ function getWeekRange(date = new Date()) {
 }
 
 export interface WeeklyReport {
+  weekStart: string;
+  weekEnd: string; // exclusive: the next Monday 00:00
   income: number;
   totalExpenses: number;
   balance: number;
@@ -121,7 +118,14 @@ export async function getWeeklyReport(): Promise<WeeklyReport> {
 
   const totalExpenses = expensesByCategory.reduce((sum, c) => sum + c.total, 0);
 
-  return { income, totalExpenses, balance: income - totalExpenses, expensesByCategory };
+  return {
+    weekStart: start,
+    weekEnd: end,
+    income,
+    totalExpenses,
+    balance: income - totalExpenses,
+    expensesByCategory,
+  };
 }
 
 export async function getMonthlyBalance(): Promise<number> {
@@ -186,56 +190,24 @@ export async function getMonthlyReport(): Promise<MonthlyReport> {
   }
 
   const byCategory = new Map<string, number>();
-  const spentByCategoryId = new Map<number, number>();
   for (const row of expenseResult.data ?? []) {
     const name = row.category?.name ?? 'Без категории';
     byCategory.set(name, (byCategory.get(name) ?? 0) + Number(row.amount));
-    if (row.category) {
-      spentByCategoryId.set(row.category.id, (spentByCategoryId.get(row.category.id) ?? 0) + Number(row.amount));
-    }
   }
+  const spentByCategory = [...byCategory.entries()].map(([name, total]) => ({ name, total }));
+  const totalExpenses = spentByCategory.reduce((sum, c) => sum + c.total, 0);
 
-  const expensesByCategory = [...byCategory.entries()]
-    .map(([name, total]) => ({ name, total }))
-    .sort((a, b) => b.total - a.total);
+  // A category's plan is its monthly_goal, set by the user via /categories.
+  const budgetRows = buildBudgetRows({
+    categories: categories.filter((c) => c.type === 'expense').map((c) => ({ name: c.name, plan: c.monthly_goal })),
+    spentByCategory,
+    projectMonth: (spent) => calculateMonthlyForecast(spent, daysElapsed),
+  });
 
-  const totalExpenses = expensesByCategory.reduce((sum, c) => sum + c.total, 0);
+  const incomeGoals = categories
+    .filter((c) => c.type === 'income' && c.monthly_goal !== null && c.monthly_goal > 0)
+    .map((c) => ({ name: c.name, total: earnedByCategoryId.get(c.id) ?? 0, goal: c.monthly_goal as number }))
+    .sort((a, b) => b.goal - a.goal);
 
-  // Every expense category gets a forecast line, even one with nothing
-  // spent yet this month -- a category with a goal but no transactions so
-  // far should still show its target. A category with an explicit
-  // monthly_goal (set via /categories) uses that fixed number; otherwise it
-  // falls back to a spend-rate projection.
-  const categoryForecasts = categories
-    .filter((c) => c.type === 'expense')
-    .map((c) => {
-      const total = spentByCategoryId.get(c.id) ?? 0;
-      const forecast = c.monthly_goal ?? calculateMonthlyForecast(total, daysElapsed);
-      return { name: c.name, total, forecast };
-    })
-    .sort((a, b) => b.forecast - a.forecast);
-  const totalForecast = categoryForecasts.reduce((sum, c) => sum + c.forecast, 0);
-
-  // Income doesn't have a meaningful "run rate" fallback the way expenses
-  // do (a salary paid once a month isn't linear across days elapsed), so
-  // only categories with an explicit goal show up here at all.
-  const incomeCategoryForecasts = categories
-    .filter((c) => c.type === 'income' && c.monthly_goal !== null)
-    .map((c) => ({
-      name: c.name,
-      total: earnedByCategoryId.get(c.id) ?? 0,
-      forecast: c.monthly_goal as number,
-    }))
-    .sort((a, b) => b.forecast - a.forecast);
-
-  return {
-    monthLabel: label,
-    income,
-    goal,
-    expensesByCategory,
-    totalExpenses,
-    categoryForecasts,
-    totalForecast,
-    incomeCategoryForecasts,
-  };
+  return { monthLabel: label, income, goal, totalExpenses, budgetRows, incomeGoals };
 }
